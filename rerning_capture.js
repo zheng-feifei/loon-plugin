@@ -2,10 +2,11 @@
  * Re-Ring 能量站 —— 自动保存登录态（Loon Request / Response Script）
  *
  * 触发时机：在微信中打开「重庆光环」小程序 → 个人中心 →「Re-Ring 能量站 / 绿喵信息」
- * H5 站点 mio.cqringpark.com 发出的请求头中带有 Cookie、ccMemberId、phone，
+ * H5 站点 mio.cqringpark.com 的 /api/ 请求头中带有 Cookie、ccMemberId、phone，
  * 本脚本把它们持久化到 Loon 本地存储，供 rerning_daily.js 定时兑换使用。
  *
- * 依赖：rerning.plugin 中的 [Script] request / response 规则
+ * 安全原则：脚本任何分支、任何异常都必须调用 $done() 放行原始请求/响应，
+ * 绝不阻断页面加载或修改响应内容。
  */
 
 var K_COOKIE = "RERING_COOKIE";
@@ -15,16 +16,18 @@ var K_UPDATED = "RERING_UPDATED";
 var K_NOTIFIED = "RERING_NOTIFIED_FINGERPRINT";
 
 function getHeader(headers, name) {
-  if (!headers) return "";
-  var target = name.toLowerCase();
-  for (var k in headers) {
-    if (!Object.prototype.hasOwnProperty.call(headers, k)) continue;
-    if (k.toLowerCase() !== target) continue;
-    var v = headers[k];
-    if (v === null || typeof v === "undefined") return "";
-    if (Object.prototype.toString.call(v) === "[object Array]") return v.join("; ");
-    return String(v);
-  }
+  try {
+    if (!headers) return "";
+    var target = name.toLowerCase();
+    for (var k in headers) {
+      if (!Object.prototype.hasOwnProperty.call(headers, k)) continue;
+      if (k.toLowerCase() !== target) continue;
+      var v = headers[k];
+      if (v === null || typeof v === "undefined") return "";
+      if (Object.prototype.toString.call(v) === "[object Array]") return v.join("; ");
+      return String(v);
+    }
+  } catch (e) {}
   return "";
 }
 
@@ -74,18 +77,20 @@ function mergeCookie() {
 // 从 Set-Cookie 头中仅提取 name=value，丢弃 Path/Expires/HttpOnly 等属性
 function stripSetCookieAttrs(str) {
   if (!str) return "";
-  var lines = String(str).split(/\r?\n/);
   var keep = [];
-  for (var i = 0; i < lines.length; i++) {
-    var line = lines[i].replace(/^\s+|\s+$/g, "");
-    if (!line) continue;
-    // 多条 Set-Cookie 可能被拼成 "a=1; Path=/, b=2; Path=/" 或 "a=1; Path=/; b=2; Path=/"
-    var chunks = line.split(/,\s*(?=[^;,=\s]+=[^;,\s]*;)/);
-    for (var c = 0; c < chunks.length; c++) {
-      var first = chunks[c].split(";")[0].replace(/^\s+|\s+$/g, "");
-      if (first.indexOf("=") > 0) keep.push(first);
+  try {
+    var lines = String(str).split(/\r?\n/);
+    for (var i = 0; i < lines.length; i++) {
+      var line = lines[i].replace(/^\s+|\s+$/g, "");
+      if (!line) continue;
+      // 多条 Set-Cookie 可能被拼成 "a=1; Path=/, b=2; Path=/" 或 "a=1; Path=/; b=2; Path=/"
+      var chunks = line.split(/,\s*(?=[^;,=\s]+=[^;,\s]*;)/);
+      for (var c = 0; c < chunks.length; c++) {
+        var first = chunks[c].split(";")[0].replace(/^\s+|\s+$/g, "");
+        if (first.indexOf("=") > 0) keep.push(first);
+      }
     }
-  }
+  } catch (e) {}
   return keep.join("; ");
 }
 
@@ -123,23 +128,21 @@ function saveAndNotify(cookieStr, member, phone, subtitle) {
   var names = cookieNames(cookieStr);
   var summary = names.length ? names.join(", ") : "无";
   if (summary.length > 80) summary = summary.slice(0, 77) + "...";
-  $notification.post(
-    "Re-Ring 能量站",
-    subtitle,
-    "会员号: " + (member || "未知") +
-    " | 手机: " + maskPhone(phone) +
-    " | Cookie 字段(" + names.length + "): " + summary +
-    "\n" + nowText()
-  );
+  try {
+    $notification.post(
+      "Re-Ring 能量站",
+      subtitle,
+      "会员号: " + (member || "未知") +
+      " | 手机: " + maskPhone(phone) +
+      " | Cookie 字段(" + names.length + "): " + summary +
+      "\n" + nowText()
+    );
+  } catch (e) {}
   return true;
 }
 
-var mode = String($argument || "").toLowerCase();
-var isResponse = mode.indexOf("response") !== -1;
-var req = $request || {};
-var res = $response || {};
-
-if (isResponse) {
+function handleResponse() {
+  var res = $response || {};
   // 服务端下发 Set-Cookie 时，合并进已保存的 Cookie，并通知更新
   var setCookie = stripSetCookieAttrs(getHeader(res.headers, "Set-Cookie"));
   if (setCookie) {
@@ -157,29 +160,42 @@ if (isResponse) {
       );
     }
   }
-  $done();
-} else {
+}
+
+function handleRequest() {
+  var req = $request || {};
   var hCookie = getHeader(req.headers, "Cookie");
   var hMember = getHeader(req.headers, "ccMemberId") || queryParam(req.url, "hdMbrId") || queryParam(req.url, "ccMemberId");
   var hPhone = getHeader(req.headers, "phone") || queryParam(req.url, "phone");
 
-  if (!hCookie && !hMember && !hPhone) {
-    $done({});
-  } else {
-    var savedCookie = $persistentStore.read(K_COOKIE) || "";
-    var savedMember = $persistentStore.read(K_MEMBER) || "";
-    var savedPhone = $persistentStore.read(K_PHONE) || "";
+  if (!hCookie && !hMember && !hPhone) return;
 
-    var finalCookie = mergeCookie(savedCookie, hCookie);
-    var finalMember = hMember || savedMember;
-    var finalPhone = hPhone || savedPhone;
+  var savedCookie = $persistentStore.read(K_COOKIE) || "";
+  var savedMember = $persistentStore.read(K_MEMBER) || "";
+  var savedPhone = $persistentStore.read(K_PHONE) || "";
 
-    if (finalCookie) $persistentStore.write(finalCookie, K_COOKIE);
-    if (finalMember) $persistentStore.write(finalMember, K_MEMBER);
-    if (finalPhone) $persistentStore.write(finalPhone, K_PHONE);
-    if (finalCookie || finalMember) $persistentStore.write(nowText(), K_UPDATED);
+  var finalCookie = mergeCookie(savedCookie, hCookie);
+  var finalMember = hMember || savedMember;
+  var finalPhone = hPhone || savedPhone;
 
-    saveAndNotify(finalCookie, finalMember, finalPhone, "Cookie 已自动保存（进入能量站）");
-    $done({});
-  }
+  if (finalCookie) $persistentStore.write(finalCookie, K_COOKIE);
+  if (finalMember) $persistentStore.write(finalMember, K_MEMBER);
+  if (finalPhone) $persistentStore.write(finalPhone, K_PHONE);
+  if (finalCookie || finalMember) $persistentStore.write(nowText(), K_UPDATED);
+
+  saveAndNotify(finalCookie, finalMember, finalPhone, "Cookie 已自动保存（进入能量站）");
 }
+
+try {
+  var mode = String($argument || "").toLowerCase();
+  if (mode.indexOf("response") !== -1) {
+    handleResponse();
+  } else {
+    handleRequest();
+  }
+} catch (e) {
+  console.log("[Re-Ring] capture error: " + String(e));
+}
+
+// 始终放行，不修改原始请求/响应
+$done({});
