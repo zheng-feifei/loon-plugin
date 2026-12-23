@@ -31,6 +31,9 @@ var K_COOKIE_EXPIRE = "RERING_COOKIE_EXPIRE";
 var K_AUTH_INVALID = "RERING_AUTH_INVALID";
 var K_EXPIRE_NOTIFIED = "RERING_EXPIRE_NOTIFIED";
 var K_NO_LOGIN_NOTIFIED = "RERING_NO_LOGIN_NOTIFIED";
+var K_EMPTY_NOTIFIED = "RERING_EMPTY_NOTIFIED";
+var K_WAIT_NOTIFIED = "RERING_WAIT_NOTIFIED";
+var K_ERROR_NOTIFIED = "RERING_ERROR_NOTIFIED";
 
 // 兼容三种传参：插件对象参数、旧版字符串参数、无参数
 function readArg(key, def) {
@@ -84,6 +87,17 @@ function notify(title, subtitle, content) {
   if (typeof $notification !== "undefined" && $notification.post) {
     $notification.post(title, subtitle, content);
   }
+}
+
+// 同类型通知每天只发一次（避免 18:00 起每半小时的检查点重复刷屏）；always=true 时（手动测试）不限制
+function notifyDaily(key, title, subtitle, content, always) {
+  if (!always) {
+    var mark = todayCN();
+    if (($persistentStore.read(key) || "") === mark) return false;
+    $persistentStore.write(mark, key);
+  }
+  notify(title, subtitle, content);
+  return true;
 }
 
 // 判断接口响应是否代表登录态/Cookie 失效
@@ -218,7 +232,7 @@ function doExchange() {
   var headers = buildStepHeaders();
   $httpClient.get({ url: BASE + "/api/cc-ring/step", headers: headers, timeout: 15000, "auto-cookie": false }, function (err, resp, data) {
     if (err) {
-      notify("Re-Ring 兑换失败", "查询可领取步数出错", String(err));
+      notifyDaily(K_ERROR_NOTIFIED, "Re-Ring 兑换失败", "查询可领取步数出错", String(err), force);
       $done();
       return;
     }
@@ -229,7 +243,7 @@ function doExchange() {
       return;
     }
     if (!resp || status !== 200) {
-      notify("Re-Ring 兑换失败", "查询接口返回异常", "HTTP " + (resp ? resp.status : "null"));
+      notifyDaily(K_ERROR_NOTIFIED, "Re-Ring 兑换失败", "查询接口返回异常", "HTTP " + (resp ? resp.status : "null"), force);
       $done();
       return;
     }
@@ -253,14 +267,23 @@ function doExchange() {
 
     var point = Number(result.pointToCollect);
     if (!point || point <= 0) {
-      notify("Re-Ring 能量站", "今日暂无可兑换步数", "可领取 Re 值: 0（请打开光环小程序同步微信运动步数）");
+      // 今日已在别处（App/小程序手动）领取，或光环小程序尚未同步微信运动会得到 0：
+      // 不标记为已领取（后续同步出步数仍可自动兑换），但同一天只提醒一次，避免每个检查点重复通知
+      notifyDaily(
+        K_EMPTY_NOTIFIED,
+        "Re-Ring 能量站",
+        "今日暂无可兑换步数",
+        "可领取 Re 值: 0（可能今日已手动领取过，或光环小程序尚未同步微信运动步数）\n" +
+        "今日不再重复提醒；若之后同步出步数，下一次检查仍会自动兑换",
+        force
+      );
       $done();
       return;
     }
 
     $httpClient.post({ url: BASE + "/api/cc-ring/step", headers: headers, timeout: 15000, "auto-cookie": false }, function (e2, r2, d2) {
       if (e2) {
-        notify("Re-Ring 兑换失败", "提交领取请求出错", String(e2));
+        notifyDaily(K_ERROR_NOTIFIED, "Re-Ring 兑换失败", "提交领取请求出错", String(e2), force);
         $done();
         return;
       }
@@ -307,20 +330,30 @@ if (!cookie && !member) {
   var today = todayCN();
   var lastDate = $persistentStore.read(K_LAST_DATE) || "";
   if (!force && lastDate === today) {
-    notify("Re-Ring 能量站", "今日已兑换过", "今日已成功领取，跳过重复提交（北京时间 " + today + "）");
+    // 今天已成功领取过，定时检查点直接静默跳过（不再重复通知）
     $done();
   } else if (requireStepSuccess && !force) {
     checkMimotionSuccess(function (chk) {
       if (!chk.ok) {
-        notify("Re-Ring 兑换暂停", "无法确认 mimotion 刷步数结果", String(chk.error || "网络异常") + "（稍后的检查点会重试）");
+        // 网络/限流问题：每天只提醒一次，后续检查点静默重试
+        notifyDaily(
+          K_ERROR_NOTIFIED,
+          "Re-Ring 兑换暂停",
+          "无法确认 mimotion 刷步数结果",
+          String(chk.error || "网络异常") + "（今日仅提醒一次，稍后的检查点会继续重试）",
+          false
+        );
         $done();
         return;
       }
       if (!chk.success) {
-        notify(
+        // 等待刷步数：每天只提醒一次，避免 18:00 起每个检查点重复通知
+        notifyDaily(
+          K_WAIT_NOTIFIED,
           "Re-Ring 等待刷步数",
           "mimotion 今日尚未成功执行",
-          "仓库 " + repo + " 今日无「刷步数」成功记录，等待下一个检查点（通知仅为等待，非失败）"
+          "仓库 " + repo + " 今日暂无「刷步数」成功记录，等待下一个检查点自动兑换（今日仅提醒一次）",
+          false
         );
         $done();
         return;
