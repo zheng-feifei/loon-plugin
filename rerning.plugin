@@ -20,8 +20,8 @@ manualForce = switch,true,type=boolean,tag=手动时跳过前置检查,desc=点�
 DOMAIN,mio.cqringpark.com,DIRECT
 
 [Script]
-request if ${enabled} == true && ${url} ~= /^https:\/\/mio\.cqringpark\.com\/api\//i then script("https://raw.githubusercontent.com/zheng-feifei/loon-rerning/main/rerning_capture.js", "mode=request") with enable=${enabled}, tag="Re-Ring-保存CK", timeout=10
-response if ${enabled} == true && ${url} ~= /^https:\/\/mio\.cqringpark\.com\/api\//i then script("https://raw.githubusercontent.com/zheng-feifei/loon-rerning/main/rerning_capture.js", "mode=response") with enable=${enabled}, tag="Re-Ring-保存SetCookie", timeout=10
+request if ${enabled} == true && ${url} ~= /^https:\/\/mio\.cqringpark\.com\/api\//i then script("https://raw.githubusercontent.com/zheng-feifei/loon-rerning/main/rerning_capture.js?v=3", "mode=request") with enable=${enabled}, tag="Re-Ring-保存CK", timeout=10
+response if ${enabled} == true && ${url} ~= /^https:\/\/mio\.cqringpark\.com\/api\//i then script("https://raw.githubusercontent.com/zheng-feifei/loon-rerning/main/rerning_capture.js?v=3", "mode=response") with enable=${enabled}, tag="Re-Ring-保存SetCookie", timeout=10
 cron ${cronExpression} then script("https://raw.githubusercontent.com/zheng-feifei/loon-rerning/main/rerning_daily.js", {${githubRepo}, ${requireStepSuccess}, ${githubToken}}) with enable=${enabled}, tag="Re-Ring-步数兑换Re值", timeout=120
 generic then script("https://raw.githubusercontent.com/zheng-feifei/loon-rerning/main/rerning_daily.js", {${githubRepo}, ${requireStepSuccess}, ${githubToken}, ${manualForce}}) with enable=${enabled}, tag="Re-Ring-手动兑换测试", timeout=120, img_url="checkmark.seal.system"
 
