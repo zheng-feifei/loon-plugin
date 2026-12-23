@@ -1,0 +1,241 @@
+/**
+ * Re-Ring 能量站 —— 结合 mimotion 刷步数成功后，18:00 起自动用步数兑换 Re 值
+ * （Loon Cron / Generic Script，远程订阅版）
+ *
+ * 前置条件：
+ *   1. mimotion 仓库（默认 zheng-feifei/mimotion）的「刷步数」Action 当天成功执行；
+ *      通过公开 GitHub Actions API 判定，失败/未执行则跳过并等待下一个 cron 检查点。
+ *   2. rerning_capture.js 已捕获 mio.cqringpark.com 的登录态（Cookie / ccMemberId / phone）。
+ *
+ * 接口来源：mio.cqringpark.com H5 (Re-Ring 能量站)
+ *   GET  /api/cc-ring/step  -> result.pointToCollect（可领取 Re 值）
+ *   POST /api/cc-ring/step  -> 领取并兑换
+ */
+
+var BASE = "https://mio.cqringpark.com";
+var DEFAULT_REPO = "zheng-feifei/mimotion";
+var DEFAULT_WORKFLOW = "run.yml";
+
+var K_COOKIE = "RERING_COOKIE";
+var K_MEMBER = "RERING_CCMEMBERID";
+var K_PHONE = "RERING_PHONE";
+var K_UPDATED = "RERING_UPDATED";
+var K_LAST_DATE = "RERING_LAST_CLAIM_DATE";
+var K_LAST_STEP = "RERING_LAST_STEP_SUCCESS";
+
+// 兼容三种传参：插件对象参数、旧版字符串参数、无参数
+function readArg(key, def) {
+  var a = $argument;
+  if (a && typeof a === "object") {
+    var v = a[key];
+    return (typeof v === "undefined" || v === null || v === "") ? def : v;
+  }
+  var s = String(a || "");
+  var m = new RegExp("(?:^|&)" + key + "=([^&]+)").exec(s);
+  return m ? decodeURIComponent(m[1]) : def;
+}
+
+var repo = String(readArg("githubRepo", DEFAULT_REPO) || DEFAULT_REPO).replace(/^\/+|\/+$/g, "");
+var requireStepSuccess = readArg("requireStepSuccess", true);
+if (typeof requireStepSuccess === "string") {
+  requireStepSuccess = requireStepSuccess !== "false" && requireStepSuccess !== "0";
+}
+var githubToken = String(readArg("githubToken", "") || "").replace(/^\s+|\s+$/g, "");
+var force = readArg("manualForce", false);
+if (typeof force === "string") {
+  force = force === "true" || force === "1";
+}
+if (String($argument || "").indexOf("force=1") !== -1) force = true;
+
+function nowCNText() {
+  var d = new Date(Date.now() + 8 * 3600 * 1000);
+  return d.toISOString().replace("T", " ").slice(0, 19);
+}
+
+function todayCN() {
+  return new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
+}
+
+// 今日北京时间 00:00 对应的 UTC 毫秒时间戳
+function todayStartUtcMs() {
+  return Date.parse(todayCN() + "T00:00:00Z") - 8 * 3600 * 1000;
+}
+
+function parseBody(data) {
+  if (data === null || typeof data === "undefined") return {};
+  if (typeof data === "object") return data;
+  try {
+    return JSON.parse(String(data));
+  } catch (e) {
+    return { raw: String(data) };
+  }
+}
+
+function notify(title, subtitle, content) {
+  if (typeof $notification !== "undefined" && $notification.post) {
+    $notification.post(title, subtitle, content);
+  }
+}
+
+function buildStepHeaders() {
+  return {
+    "Cookie": $persistentStore.read(K_COOKIE) || "",
+    "ccMemberId": $persistentStore.read(K_MEMBER) || "",
+    "phone": $persistentStore.read(K_PHONE) || "",
+    "Accept": "application/json, text/plain, */*",
+    "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 MicroMessenger/8.0.50"
+  };
+}
+
+/**
+ * 检查 mimotion 的「刷步数」工作流今天是否成功执行。
+ * 主信号：GitHub Actions REST API（公开仓库免 Token）
+ * 备信号：master/cron_change_time（仅在「刷步数」成功且由 schedule 触发后由 Random Cron 提交）
+ * cb({ ok, success, time, source, error })
+ */
+function checkMimotionSuccess(cb) {
+  var apiHeaders = {
+    "Accept": "application/vnd.github+json",
+    "User-Agent": "Loon-ReRing",
+    "X-GitHub-Api-Version": "2022-11-28"
+  };
+  if (githubToken) apiHeaders["Authorization"] = "Bearer " + githubToken;
+
+  var apiUrl = "https://api.github.com/repos/" + repo + "/actions/workflows/" + DEFAULT_WORKFLOW + "/runs?per_page=30";
+  $httpClient.get({ url: apiUrl, headers: apiHeaders, timeout: 15000, "auto-cookie": false }, function (err, resp, data) {
+    var startMs = todayStartUtcMs();
+
+    if (!err && resp && resp.status === 200) {
+      var body = parseBody(data);
+      var runs = body.workflow_runs || [];
+      for (var i = 0; i < runs.length; i++) {
+        var r = runs[i];
+        var ts = Date.parse(r.created_at || "");
+        if (r.conclusion === "success" && !isNaN(ts) && ts >= startMs) {
+          $persistentStore.write(String(r.created_at), K_LAST_STEP);
+          cb({ ok: true, success: true, time: String(r.created_at), source: "GitHub Actions API" });
+          return;
+        }
+      }
+      cb({ ok: true, success: false, source: "GitHub Actions API" });
+      return;
+    }
+
+    // API 不可用（限流 / 网络波动）时退回到 cron_change_time 文件
+    var rawUrl = "https://raw.githubusercontent.com/" + repo + "/master/cron_change_time";
+    $httpClient.get({ url: rawUrl, headers: { "User-Agent": "Loon-ReRing" }, timeout: 15000, "auto-cookie": false }, function (e2, r2, d2) {
+      if (!e2 && r2 && r2.status === 200 && d2) {
+        var m = /北京时间[:：]\s*(\d{2})-(\d{2})-(\d{2})\s+(\d{2}:\d{2}:\d{2})/.exec(String(d2));
+        if (m) {
+          var dstr = "20" + m[1] + "-" + m[2] + "-" + m[3];
+          if (dstr === todayCN()) {
+            var tstr = dstr + " " + m[4];
+            $persistentStore.write(tstr, K_LAST_STEP);
+            cb({ ok: true, success: true, time: tstr, source: "cron_change_time" });
+            return;
+          }
+        }
+        cb({ ok: true, success: false, source: "cron_change_time" });
+        return;
+      }
+      cb({ ok: false, success: false, error: String(err || e2 || (resp ? "API HTTP " + resp.status : "API unavailable")), source: "both" });
+    });
+  });
+}
+
+function doExchange() {
+  var headers = buildStepHeaders();
+  $httpClient.get({ url: BASE + "/api/cc-ring/step", headers: headers, timeout: 15000, "auto-cookie": false }, function (err, resp, data) {
+    if (err) {
+      notify("Re-Ring 兑换失败", "查询可领取步数出错", String(err));
+      $done();
+      return;
+    }
+    if (!resp || resp.status !== 200) {
+      notify("Re-Ring 兑换失败", "查询接口返回异常", "HTTP " + (resp ? resp.status : "null"));
+      $done();
+      return;
+    }
+
+    var body = parseBody(data);
+    var result = body.result || {};
+    if (body.code === -1 || (!result.pointToCollect && result.pointToCollect !== 0)) {
+      notify(
+        "Re-Ring 登录态可能已失效",
+        "请重新进入一次光环小程序能量站",
+        "接口返回: " + (body.message || JSON.stringify(body).slice(0, 160))
+      );
+      $done();
+      return;
+    }
+
+    var point = Number(result.pointToCollect);
+    if (!point || point <= 0) {
+      notify("Re-Ring 能量站", "今日暂无可兑换步数", "可领取 Re 值: 0（请打开光环小程序同步微信运动步数）");
+      $done();
+      return;
+    }
+
+    $httpClient.post({ url: BASE + "/api/cc-ring/step", headers: headers, timeout: 15000, "auto-cookie": false }, function (e2, r2, d2) {
+      if (e2) {
+        notify("Re-Ring 兑换失败", "提交领取请求出错", String(e2));
+        $done();
+        return;
+      }
+      var b2 = parseBody(d2);
+      if (b2.code === -1) {
+        notify("Re-Ring 兑换失败", "服务端拒绝领取", String(b2.message || JSON.stringify(b2).slice(0, 160)));
+        $done();
+        return;
+      }
+      $persistentStore.write(todayCN(), K_LAST_DATE);
+      notify(
+        "Re-Ring 步数兑换成功",
+        "已领取约 " + point + " Re 值",
+        "会员号: " + ($persistentStore.read(K_MEMBER) || "未知") + " | 日期: " + todayCN() +
+        " | 刷步数成功: " + ($persistentStore.read(K_LAST_STEP) || "未校验") +
+        " | 上次保存 CK: " + ($persistentStore.read(K_UPDATED) || "未知")
+      );
+      $done();
+    });
+  });
+}
+
+var cookie = $persistentStore.read(K_COOKIE) || "";
+var member = $persistentStore.read(K_MEMBER) || "";
+
+if (!cookie && !member) {
+  notify(
+    "Re-Ring 能量站",
+    "尚未捕获登录态",
+    "请打开微信 → 重庆光环小程序 → 个人中心 → Re-Ring 能量站，加载后重试"
+  );
+  $done();
+} else {
+  var today = todayCN();
+  var lastDate = $persistentStore.read(K_LAST_DATE) || "";
+  if (!force && lastDate === today) {
+    notify("Re-Ring 能量站", "今日已兑换过", "今日已成功领取，跳过重复提交（北京时间 " + today + "）");
+    $done();
+  } else if (requireStepSuccess && !force) {
+    checkMimotionSuccess(function (chk) {
+      if (!chk.ok) {
+        notify("Re-Ring 兑换暂停", "无法确认 mimotion 刷步数结果", String(chk.error || "网络异常") + "（稍后的检查点会重试）");
+        $done();
+        return;
+      }
+      if (!chk.success) {
+        notify(
+          "Re-Ring 等待刷步数",
+          "mimotion 今日尚未成功执行",
+          "仓库 " + repo + " 今日无「刷步数」成功记录，等待下一个检查点（通知仅为等待，非失败）"
+        );
+        $done();
+        return;
+      }
+      doExchange();
+    });
+  } else {
+    doExchange();
+  }
+}
