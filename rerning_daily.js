@@ -10,6 +10,11 @@
  * 接口来源：mio.cqringpark.com H5 (Re-Ring 能量站)
  *   GET  /api/cc-ring/step  -> result.pointToCollect（可领取 Re 值）
  *   POST /api/cc-ring/step  -> 领取并兑换
+ *
+ * 登录态失效：
+ *   - 接口返回 HTTP 401/403、code=-1、result 为空或提示登录过期时，
+ *     主动发送「Re-Ring Cookie 已失效」通知（每次失效只通知一次，重新捕获登录态后恢复）；
+ *   - 若捕获到 Set-Cookie 有效期，过期前 24 小时内会提前提醒。
  */
 
 var BASE = "https://mio.cqringpark.com";
@@ -22,6 +27,10 @@ var K_PHONE = "RERING_PHONE";
 var K_UPDATED = "RERING_UPDATED";
 var K_LAST_DATE = "RERING_LAST_CLAIM_DATE";
 var K_LAST_STEP = "RERING_LAST_STEP_SUCCESS";
+var K_COOKIE_EXPIRE = "RERING_COOKIE_EXPIRE";
+var K_AUTH_INVALID = "RERING_AUTH_INVALID";
+var K_EXPIRE_NOTIFIED = "RERING_EXPIRE_NOTIFIED";
+var K_NO_LOGIN_NOTIFIED = "RERING_NO_LOGIN_NOTIFIED";
 
 // 兼容三种传参：插件对象参数、旧版字符串参数、无参数
 function readArg(key, def) {
@@ -75,6 +84,68 @@ function notify(title, subtitle, content) {
   if (typeof $notification !== "undefined" && $notification.post) {
     $notification.post(title, subtitle, content);
   }
+}
+
+// 判断接口响应是否代表登录态/Cookie 失效
+function isAuthInvalid(status, body) {
+  if (status === 401 || status === 403) return true;
+  if (!body || typeof body !== "object") return false;
+  if (body.code === -1) return true;
+  var msg = String(body.message || body.msg || body.raw || "");
+  if (/登录|登陆|失效|过期|未授权|unauthori[sz]ed|forbidden|token|session|expire/i.test(msg)) return true;
+  if (body.code !== undefined && body.result === null) return true;
+  return false;
+}
+
+// 登录失效主动通知：每次失效只发一次，重新捕获登录态（capture 脚本）后清除标记
+function notifyAuthInvalid(reason, source) {
+  if (($persistentStore.read(K_AUTH_INVALID) || "") === "1") return;
+  $persistentStore.write("1", K_AUTH_INVALID);
+  notify(
+    "Re-Ring Cookie 已失效",
+    "自动兑换已暂停，请重新进入能量站刷新登录态",
+    "在微信打开 重庆光环小程序 → 个人中心 → Re-Ring 能量站 加载一次即可自动保存新登录态\n" +
+    "会员号: " + ($persistentStore.read(K_MEMBER) || "未知") +
+    " | 来源: " + (source || "自动兑换") +
+    "\n原因: " + String(reason || "登录失效").slice(0, 160)
+  );
+}
+
+function clearAuthInvalid() {
+  if (($persistentStore.read(K_AUTH_INVALID) || "") !== "") $persistentStore.write("", K_AUTH_INVALID);
+}
+
+// 若捕获到服务端 Set-Cookie 的有效期，则提前提醒/过期通知（同一天同一状态只发一次）
+function checkCookieExpire() {
+  var exp = parseInt($persistentStore.read(K_COOKIE_EXPIRE) || "0", 10);
+  if (!exp || isNaN(exp)) return "unknown";
+  var left = exp - Date.now();
+  var state = left <= 0 ? "expired" : (left <= 24 * 3600 * 1000 ? "soon" : "ok");
+  if (state === "ok") return state;
+
+  var d = new Date(exp + 8 * 3600 * 1000);
+  var expText = d.toISOString().replace("T", " ").slice(0, 19) + " (UTC+8)";
+  var mark = todayCN() + ":" + state;
+  if (($persistentStore.read(K_EXPIRE_NOTIFIED) || "") === mark) return state;
+  $persistentStore.write(mark, K_EXPIRE_NOTIFIED);
+
+  if (state === "expired") {
+    notify(
+      "Re-Ring Cookie 已过期",
+      "请重新进入能量站刷新登录态",
+      "服务端下发的有效期止于 " + expText + "，自动兑换可能失败\n" +
+      "在微信打开 重庆光环小程序 → 个人中心 → Re-Ring 能量站 加载一次即可自动刷新"
+    );
+    notifyAuthInvalid("Cookie 已过期（" + expText + "）", "有效期检查");
+  } else {
+    var hours = Math.max(1, Math.round(left / 360000 * 10) / 10);
+    notify(
+      "Re-Ring Cookie 即将过期",
+      "剩余约 " + hours + " 小时",
+      "有效期至 " + expText + "，建议提前打开一次能量站自动刷新登录态"
+    );
+  }
+  return state;
 }
 
 function buildStepHeaders() {
@@ -151,23 +222,34 @@ function doExchange() {
       $done();
       return;
     }
-    if (!resp || resp.status !== 200) {
+    var status = resp ? resp.status : 0;
+    if (isAuthInvalid(status, null)) {
+      notifyAuthInvalid("查询接口 HTTP " + status, force ? "手动测试" : "定时自动");
+      $done();
+      return;
+    }
+    if (!resp || status !== 200) {
       notify("Re-Ring 兑换失败", "查询接口返回异常", "HTTP " + (resp ? resp.status : "null"));
       $done();
       return;
     }
 
     var body = parseBody(data);
-    var result = body.result || {};
-    if (body.code === -1 || (!result.pointToCollect && result.pointToCollect !== 0)) {
-      notify(
-        "Re-Ring 登录态可能已失效",
-        "请重新进入一次光环小程序能量站",
-        "接口返回: " + (body.message || JSON.stringify(body).slice(0, 160))
-      );
+    if (isAuthInvalid(status, body)) {
+      notifyAuthInvalid("接口返回: " + (body.message || JSON.stringify(body).slice(0, 160)), force ? "手动测试" : "定时自动");
       $done();
       return;
     }
+
+    var result = body.result || {};
+    if (typeof result.pointToCollect === "undefined" || result.pointToCollect === null) {
+      notifyAuthInvalid("接口未返回可领取步数: " + JSON.stringify(body).slice(0, 160), force ? "手动测试" : "定时自动");
+      $done();
+      return;
+    }
+
+    // 接口正常，清除失效标记
+    clearAuthInvalid();
 
     var point = Number(result.pointToCollect);
     if (!point || point <= 0) {
@@ -182,9 +264,10 @@ function doExchange() {
         $done();
         return;
       }
+      var s2 = r2 ? r2.status : 0;
       var b2 = parseBody(d2);
-      if (b2.code === -1) {
-        notify("Re-Ring 兑换失败", "服务端拒绝领取", String(b2.message || JSON.stringify(b2).slice(0, 160)));
+      if (isAuthInvalid(s2, b2)) {
+        notifyAuthInvalid("领取被拒绝: " + (b2.message || "HTTP " + s2), force ? "手动测试" : "定时自动");
         $done();
         return;
       }
@@ -207,13 +290,20 @@ var cookie = $persistentStore.read(K_COOKIE) || "";
 var member = $persistentStore.read(K_MEMBER) || "";
 
 if (!cookie && !member) {
-  notify(
-    "Re-Ring 能量站",
-    "尚未捕获登录态",
-    "请打开微信 → 重庆光环小程序 → 个人中心 → Re-Ring 能量站，加载后重试"
-  );
+  // 没捕获到登录态时每天只提醒一次，避免每个检查点重复刷屏
+  if (($persistentStore.read(K_NO_LOGIN_NOTIFIED) || "") !== todayCN()) {
+    $persistentStore.write(todayCN(), K_NO_LOGIN_NOTIFIED);
+    notify(
+      "Re-Ring 能量站",
+      "尚未捕获登录态",
+      "请打开微信 → 重庆光环小程序 → 个人中心 → Re-Ring 能量站，加载后重试"
+    );
+  }
   $done();
 } else {
+  // 若服务端下发过 Cookie 有效期，先做即将过期/已过期提醒
+  checkCookieExpire();
+
   var today = todayCN();
   var lastDate = $persistentStore.read(K_LAST_DATE) || "";
   if (!force && lastDate === today) {
