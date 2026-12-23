@@ -3,7 +3,11 @@
  *
  * 触发时机：在微信中打开「重庆光环」小程序 → 个人中心 →「Re-Ring 能量站 / 绿喵信息」
  * H5 站点 mio.cqringpark.com 的 /api/ 请求头中带有 Cookie、ccMemberId、phone，
- * 本脚本把它们持久化到 Loon 本地存储，供 rerning_daily.js 定时兑换使用。
+ * 本脚本把它们持久化到 Loon 本地存储，供 rerning_daily.js / rerning_check.js 使用。
+ *
+ * 失效通知：
+ *   1. 响应体返回登录失效（code=-1）时，主动通知「Cookie 已失效」；
+ *   2. 重新捕获到新的登录态后，清除失效标记，下次失效会再次通知。
  *
  * 安全原则：脚本任何分支、任何异常都必须调用 $done() 放行原始请求/响应，
  * 绝不阻断页面加载或修改响应内容。
@@ -14,6 +18,8 @@ var K_MEMBER = "RERING_CCMEMBERID";
 var K_PHONE = "RERING_PHONE";
 var K_UPDATED = "RERING_UPDATED";
 var K_NOTIFIED = "RERING_NOTIFIED_FINGERPRINT";
+var K_COOKIE_EXPIRE = "RERING_COOKIE_EXPIRE";
+var K_AUTH_INVALID = "RERING_AUTH_INVALID";
 
 function getHeader(headers, name) {
   try {
@@ -74,24 +80,56 @@ function mergeCookie() {
   return result.join("; ");
 }
 
-// 从 Set-Cookie 头中仅提取 name=value，丢弃 Path/Expires/HttpOnly 等属性
-function stripSetCookieAttrs(str) {
-  if (!str) return "";
-  var keep = [];
+// 把 Set-Cookie 头拆成单条 cookie 字符串数组
+function splitSetCookie(str) {
+  var out = [];
+  if (!str) return out;
   try {
     var lines = String(str).split(/\r?\n/);
     for (var i = 0; i < lines.length; i++) {
       var line = lines[i].replace(/^\s+|\s+$/g, "");
       if (!line) continue;
-      // 多条 Set-Cookie 可能被拼成 "a=1; Path=/, b=2; Path=/" 或 "a=1; Path=/; b=2; Path=/"
+      // 多条 Set-Cookie 可能被拼成 "a=1; Path=/, b=2; Path=/"
       var chunks = line.split(/,\s*(?=[^;,=\s]+=[^;,\s]*;)/);
       for (var c = 0; c < chunks.length; c++) {
-        var first = chunks[c].split(";")[0].replace(/^\s+|\s+$/g, "");
-        if (first.indexOf("=") > 0) keep.push(first);
+        var chunk = chunks[c].replace(/^\s+|\s+$/g, "");
+        if (chunk.indexOf("=") > 0) out.push(chunk);
       }
     }
   } catch (e) {}
-  return keep.join("; ");
+  return out;
+}
+
+// 从 Set-Cookie 中提取 name=value，丢弃 Path/Expires/HttpOnly 等属性
+function stripSetCookieAttrs(str) {
+  var parts = [];
+  var list = splitSetCookie(str);
+  for (var i = 0; i < list.length; i++) {
+    var first = list[i].split(";")[0].replace(/^\s+|\s+$/g, "");
+    if (first.indexOf("=") > 0) parts.push(first);
+  }
+  return parts.join("; ");
+}
+
+// 解析 Set-Cookie 的 Max-Age / Expires，返回最晚过期毫秒时间戳（没有则返回 0）
+function parseSetCookieExpiry(str) {
+  var maxExp = 0;
+  var list = splitSetCookie(str);
+  for (var i = 0; i < list.length; i++) {
+    var chunk = list[i];
+    var ma = /(?:^|;)\s*max-age\s*=\s*(\d+)/i.exec(chunk);
+    if (ma) {
+      var t1 = Date.now() + parseInt(ma[1], 10) * 1000;
+      if (!isNaN(t1) && t1 > maxExp) maxExp = t1;
+      continue;
+    }
+    var ex = /(?:^|;)\s*expires\s*=\s*([^;]+)/i.exec(chunk);
+    if (ex) {
+      var t2 = Date.parse(ex[1]);
+      if (!isNaN(t2) && t2 > maxExp) maxExp = t2;
+    }
+  }
+  return maxExp;
 }
 
 function fingerprint(str) {
@@ -118,11 +156,20 @@ function maskPhone(phone) {
   return s.slice(0, 3) + "****" + s.slice(-4);
 }
 
+function expireText() {
+  var exp = parseInt($persistentStore.read(K_COOKIE_EXPIRE) || "0", 10);
+  if (!exp || isNaN(exp)) return "服务端未下发带有效期的 Set-Cookie";
+  var d = new Date(exp + 8 * 3600 * 1000);
+  return "有效至 " + d.toISOString().replace("T", " ").slice(0, 19) + " (UTC+8)";
+}
+
 // 保存并通知：首次捕获或登录态发生变化时都发一条 Loon 通知
 function saveAndNotify(cookieStr, member, phone, subtitle) {
   var fp = fingerprint(cookieStr + "|" + member + "|" + phone);
   var oldFp = $persistentStore.read(K_NOTIFIED) || "";
   if (!(cookieStr || member || phone)) return false;
+  // 捕获到新的登录态，清除旧的失效标记，下次失效可再次通知
+  $persistentStore.write("", K_AUTH_INVALID);
   if (fp === oldFp) return false;
   $persistentStore.write(fp, K_NOTIFIED);
   var names = cookieNames(cookieStr);
@@ -135,29 +182,69 @@ function saveAndNotify(cookieStr, member, phone, subtitle) {
       "会员号: " + (member || "未知") +
       " | 手机: " + maskPhone(phone) +
       " | Cookie 字段(" + names.length + "): " + summary +
+      "\n" + expireText() +
       "\n" + nowText()
     );
   } catch (e) {}
   return true;
 }
 
+// 响应体里发现登录失效：主动通知一次，直到重新捕获到登录态才清除标记
+function notifyAuthInvalidFromResponse(reason) {
+  if (($persistentStore.read(K_AUTH_INVALID) || "") === "1") return;
+  $persistentStore.write("1", K_AUTH_INVALID);
+  try {
+    $notification.post(
+      "Re-Ring Cookie 已失效",
+      "接口返回登录失效，请重新进入能量站",
+      "在微信打开 重庆光环小程序 → 个人中心 → Re-Ring 能量站 加载一次即可自动刷新登录态\n" +
+      "返回信息: " + String(reason || "登录失效").slice(0, 160)
+    );
+  } catch (e) {}
+}
+
 function handleResponse() {
   var res = $response || {};
-  // 服务端下发 Set-Cookie 时，合并进已保存的 Cookie，并通知更新
-  var setCookie = stripSetCookieAttrs(getHeader(res.headers, "Set-Cookie"));
-  if (setCookie) {
-    var oldCookie = $persistentStore.read(K_COOKIE) || "";
-    var merged = mergeCookie(oldCookie, setCookie);
-    if (merged !== oldCookie) {
-      $persistentStore.write(merged, K_COOKIE);
-      $persistentStore.write(nowText(), K_UPDATED);
-      console.log("[Re-Ring] Set-Cookie merged, length=" + merged.length);
-      saveAndNotify(
-        merged,
-        $persistentStore.read(K_MEMBER) || "",
-        $persistentStore.read(K_PHONE) || "",
-        "Cookie 已自动更新"
-      );
+  var reqUrl = String(($request && $request.url) || "");
+  var rawSetCookie = getHeader(res.headers, "Set-Cookie");
+
+  if (rawSetCookie) {
+    // 记录服务端下发的有效期（如果有）
+    var expMs = parseSetCookieExpiry(rawSetCookie);
+    if (expMs) $persistentStore.write(String(expMs), K_COOKIE_EXPIRE);
+
+    // 合并 Cookie 并通知更新
+    var setCookie = stripSetCookieAttrs(rawSetCookie);
+    if (setCookie) {
+      var oldCookie = $persistentStore.read(K_COOKIE) || "";
+      var merged = mergeCookie(oldCookie, setCookie);
+      if (merged !== oldCookie) {
+        $persistentStore.write(merged, K_COOKIE);
+        $persistentStore.write(nowText(), K_UPDATED);
+        console.log("[Re-Ring] Set-Cookie merged, length=" + merged.length);
+        saveAndNotify(
+          merged,
+          $persistentStore.read(K_MEMBER) || "",
+          $persistentStore.read(K_PHONE) || "",
+          "Cookie 已自动更新"
+        );
+      }
+    }
+  }
+
+  // 检测业务响应中的登录失效：code = -1
+  if (reqUrl.indexOf("/api/") !== -1) {
+    var bodyText = res.body;
+    if (typeof bodyText === "object" && bodyText !== null) {
+      try { bodyText = JSON.stringify(bodyText); } catch (e0) { bodyText = ""; }
+    }
+    if (typeof bodyText === "string" && bodyText) {
+      try {
+        var obj = JSON.parse(bodyText);
+        if (obj && obj.code === -1) {
+          notifyAuthInvalidFromResponse(obj.message || obj.msg || "code=-1");
+        }
+      } catch (e1) {}
     }
   }
 }
