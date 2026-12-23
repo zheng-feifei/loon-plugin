@@ -1,0 +1,26 @@
+#!name = Re-Ring能量站·光环步数兑换
+#!desc = 打开重庆光环小程序进入 Re-Ring 能量站自动保存登录态；每天 18:00 起等待 mimotion 刷步数 Action 成功后自动兑换 Re 值。凭据仅保存在本机 Loon。
+#!author = zheng-feifei
+#!homepage = https://github.com/zheng-feifei/loon-rerning
+#!source = 23c4a42f0f2385eee628b2e00e352e8c20f25242fbc1342e6a99ae7298923047
+#!loon_version = 3.5.1(983)
+#!date = 2026-12-23
+#!tag = 签到,工具
+#!type = normal
+
+[Argument]
+enabled = switch,true,type=boolean,tag=启用插件,desc=关闭后停止捕获登录态与自动兑换
+cronExpression = input,"0,30 18,19,20 * * *",type=string,tag=兑换检查时间,desc=每天18:00起检查 mimotion 刷步数成功后兑换，当天只兑换一次
+githubRepo = input,"zheng-feifei/mimotion",type=string,tag=刷步数仓库,desc=mimotion 所在仓库 owner/repo，用来判断当天刷步数是否成功
+requireStepSuccess = switch,true,type=boolean,tag=等待刷步数成功,desc=开启后仅在当日刷步数 Action 成功时才兑换
+githubToken = input,"",type=string,tag=GitHub Token,desc=可选；留空即匿名查询公开仓库，填写可提高 API 限流配额
+manualForce = switch,true,type=boolean,tag=手动时跳过前置检查,desc=点击手动兑换测试时忽略当日已兑换与刷步数成功限制
+
+[Script]
+request if ${enabled} == true && ${url} ~= /^https:\/\/mio\.cqringpark\.com\//i then script("https://raw.githubusercontent.com/zheng-feifei/loon-rerning/main/rerning_capture.js", "mode=request") with enable=${enabled}, tag="Re-Ring-保存CK", timeout=10
+response if ${enabled} == true && ${url} ~= /^https:\/\/mio\.cqringpark\.com\//i then script("https://raw.githubusercontent.com/zheng-feifei/loon-rerning/main/rerning_capture.js", "mode=response") with enable=${enabled}, tag="Re-Ring-保存SetCookie", timeout=10
+cron ${cronExpression} then script("https://raw.githubusercontent.com/zheng-feifei/loon-rerning/main/rerning_daily.js", {${githubRepo}, ${requireStepSuccess}, ${githubToken}}) with enable=${enabled}, tag="Re-Ring-步数兑换Re值", timeout=120
+generic then script("https://raw.githubusercontent.com/zheng-feifei/loon-rerning/main/rerning_daily.js", {${githubRepo}, ${requireStepSuccess}, ${githubToken}, ${manualForce}}) with enable=${enabled}, tag="Re-Ring-手动兑换测试", timeout=120, img_url="checkmark.seal.system"
+
+[Mitm]
+hostname = mio.cqringpark.com
