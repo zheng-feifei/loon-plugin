@@ -1,5 +1,5 @@
 #!name = Re-Ring能量站·光环步数兑换
-#!desc = 打开重庆光环小程序进入 Re-Ring 能量站自动保存登录态；每天 18:00 起等待 mimotion 刷步数 Action 成功后自动兑换 Re 值。凭据仅保存在本机 Loon。
+#!desc = 打开重庆光环小程序进入 Re-Ring 能量站自动保存登录态；每天 18:00 起等待 mimotion 刷步数 Action 成功后自动兑换 Re 值；Cookie 失效/即将过期时主动通知。凭据仅保存在本机 Loon。
 #!author = zheng-feifei
 #!homepage = https://github.com/zheng-feifei/loon-rerning
 #!source = 23c4a42f0f2385eee628b2e00e352e8c20f25242fbc1342e6a99ae7298923047
@@ -20,10 +20,11 @@ manualForce = switch,true,type=boolean,tag=手动时跳过前置检查,desc=点�
 DOMAIN,mio.cqringpark.com,DIRECT
 
 [Script]
-request if ${enabled} == true && ${url} ~= /^https:\/\/mio\.cqringpark\.com\/api\//i then script("https://raw.githubusercontent.com/zheng-feifei/loon-rerning/main/rerning_capture.js?v=3", "mode=request") with enable=${enabled}, tag="Re-Ring-保存CK", timeout=10
-response if ${enabled} == true && ${url} ~= /^https:\/\/mio\.cqringpark\.com\/api\//i then script("https://raw.githubusercontent.com/zheng-feifei/loon-rerning/main/rerning_capture.js?v=3", "mode=response") with enable=${enabled}, tag="Re-Ring-保存SetCookie", timeout=10
-cron ${cronExpression} then script("https://raw.githubusercontent.com/zheng-feifei/loon-rerning/main/rerning_daily.js", {${githubRepo}, ${requireStepSuccess}, ${githubToken}}) with enable=${enabled}, tag="Re-Ring-步数兑换Re值", timeout=120
-generic then script("https://raw.githubusercontent.com/zheng-feifei/loon-rerning/main/rerning_daily.js", {${githubRepo}, ${requireStepSuccess}, ${githubToken}, ${manualForce}}) with enable=${enabled}, tag="Re-Ring-手动兑换测试", timeout=120, img_url="checkmark.seal.system"
+request if ${enabled} == true && ${url} ~= /^https:\/\/mio\.cqringpark\.com\/api\//i then script("https://raw.githubusercontent.com/zheng-feifei/loon-rerning/main/rerning_capture.js?v=4", "mode=request") with enable=${enabled}, tag="Re-Ring-保存CK", timeout=10
+response if ${enabled} == true && ${url} ~= /^https:\/\/mio\.cqringpark\.com\/api\//i then script("https://raw.githubusercontent.com/zheng-feifei/loon-rerning/main/rerning_capture.js?v=4", "mode=response") with enable=${enabled}, tag="Re-Ring-保存SetCookie与失效检测", timeout=10
+cron "30 8 * * *" then script("https://raw.githubusercontent.com/zheng-feifei/loon-rerning/main/rerning_check.js?v=1") with enable=${enabled}, tag="Re-Ring-每日登录态检查", timeout=30
+cron ${cronExpression} then script("https://raw.githubusercontent.com/zheng-feifei/loon-rerning/main/rerning_daily.js?v=2", {${githubRepo}, ${requireStepSuccess}, ${githubToken}}) with enable=${enabled}, tag="Re-Ring-步数兑换Re值", timeout=120
+generic then script("https://raw.githubusercontent.com/zheng-feifei/loon-rerning/main/rerning_daily.js?v=2", {${githubRepo}, ${requireStepSuccess}, ${githubToken}, ${manualForce}}) with enable=${enabled}, tag="Re-Ring-手动兑换测试", timeout=120, img_url="checkmark.seal.system"
 
 [Mitm]
 hostname = mio.cqringpark.com
