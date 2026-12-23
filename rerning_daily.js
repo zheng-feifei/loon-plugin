@@ -190,11 +190,13 @@ function doExchange() {
       }
       $persistentStore.write(todayCN(), K_LAST_DATE);
       notify(
-        "Re-Ring 步数兑换成功",
-        "已领取约 " + point + " Re 值",
-        "会员号: " + ($persistentStore.read(K_MEMBER) || "未知") + " | 日期: " + todayCN() +
+        "Re-Ring 兑换成功",
+        "已用步数兑换 " + point + " Re 值" + (force ? "（手动测试）" : ""),
+        "会员号: " + ($persistentStore.read(K_MEMBER) || "未知") +
+        " | 日期: " + todayCN() +
         " | 刷步数成功: " + ($persistentStore.read(K_LAST_STEP) || "未校验") +
-        " | 上次保存 CK: " + ($persistentStore.read(K_UPDATED) || "未知")
+        " | 触发: " + (force ? "手动测试" : "定时自动") +
+        " | CK保存于: " + ($persistentStore.read(K_UPDATED) || "未知")
       );
       $done();
     });
