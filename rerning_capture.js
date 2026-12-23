@@ -100,13 +100,47 @@ function nowText() {
   return d.toISOString().replace("T", " ").slice(0, 19) + " (UTC+8)";
 }
 
+function cookieNames(cookieStr) {
+  var pairs = parseCookie(cookieStr);
+  var names = [];
+  for (var i = 0; i < pairs.length; i++) names.push(pairs[i][0]);
+  return names;
+}
+
+function maskPhone(phone) {
+  var s = String(phone || "");
+  if (s.length < 7) return s || "未知";
+  return s.slice(0, 3) + "****" + s.slice(-4);
+}
+
+// 保存并通知：首次捕获或登录态发生变化时都发一条 Loon 通知
+function saveAndNotify(cookieStr, member, phone, subtitle) {
+  var fp = fingerprint(cookieStr + "|" + member + "|" + phone);
+  var oldFp = $persistentStore.read(K_NOTIFIED) || "";
+  if (!(cookieStr || member || phone)) return false;
+  if (fp === oldFp) return false;
+  $persistentStore.write(fp, K_NOTIFIED);
+  var names = cookieNames(cookieStr);
+  var summary = names.length ? names.join(", ") : "无";
+  if (summary.length > 80) summary = summary.slice(0, 77) + "...";
+  $notification.post(
+    "Re-Ring 能量站",
+    subtitle,
+    "会员号: " + (member || "未知") +
+    " | 手机: " + maskPhone(phone) +
+    " | Cookie 字段(" + names.length + "): " + summary +
+    "\n" + nowText()
+  );
+  return true;
+}
+
 var mode = String($argument || "").toLowerCase();
 var isResponse = mode.indexOf("response") !== -1;
 var req = $request || {};
 var res = $response || {};
 
 if (isResponse) {
-  // 服务端下发 Set-Cookie 时，合并进已保存的 Cookie
+  // 服务端下发 Set-Cookie 时，合并进已保存的 Cookie，并通知更新
   var setCookie = stripSetCookieAttrs(getHeader(res.headers, "Set-Cookie"));
   if (setCookie) {
     var oldCookie = $persistentStore.read(K_COOKIE) || "";
@@ -115,6 +149,12 @@ if (isResponse) {
       $persistentStore.write(merged, K_COOKIE);
       $persistentStore.write(nowText(), K_UPDATED);
       console.log("[Re-Ring] Set-Cookie merged, length=" + merged.length);
+      saveAndNotify(
+        merged,
+        $persistentStore.read(K_MEMBER) || "",
+        $persistentStore.read(K_PHONE) || "",
+        "Cookie 已自动更新"
+      );
     }
   }
   $done();
@@ -139,16 +179,7 @@ if (isResponse) {
     if (finalPhone) $persistentStore.write(finalPhone, K_PHONE);
     if (finalCookie || finalMember) $persistentStore.write(nowText(), K_UPDATED);
 
-    var fp = fingerprint(finalCookie + "|" + finalMember);
-    var oldFp = $persistentStore.read(K_NOTIFIED) || "";
-    if ((finalCookie || finalMember) && fp !== oldFp) {
-      $persistentStore.write(fp, K_NOTIFIED);
-      $notification.post(
-        "Re-Ring 能量站",
-        "登录态已自动保存",
-        "会员号: " + (finalMember || "未知") + " | Cookie 长度: " + finalCookie.length + " | " + nowText()
-      );
-    }
+    saveAndNotify(finalCookie, finalMember, finalPhone, "Cookie 已自动保存（进入能量站）");
     $done({});
   }
 }
