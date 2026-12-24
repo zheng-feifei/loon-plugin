@@ -168,8 +168,26 @@ function buildStepHeaders() {
     "ccMemberId": $persistentStore.read(K_MEMBER) || "",
     "phone": $persistentStore.read(K_PHONE) || "",
     "Accept": "application/json, text/plain, */*",
+    "Referer": BASE + "/",
+    "Origin": BASE,
     "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 MicroMessenger/8.0.50"
   };
+}
+
+function maskTail(v) {
+  var s = String(v || "");
+  if (!s) return "未知";
+  return s.length <= 4 ? s : "****" + s.slice(-4);
+}
+
+function cookieFieldCount(cookieStr) {
+  if (!cookieStr) return 0;
+  var n = 0;
+  var parts = String(cookieStr).split(";");
+  for (var i = 0; i < parts.length; i++) {
+    if (parts[i].indexOf("=") > 0) n++;
+  }
+  return n;
 }
 
 /**
@@ -264,17 +282,26 @@ function doExchange() {
 
     // 接口正常，清除失效标记
     clearAuthInvalid();
+    try { console.log("[Re-Ring] GET step result=" + JSON.stringify(result)); } catch (eLog) {}
 
     var point = Number(result.pointToCollect);
+    var curStep = (result.currentStep === null || typeof result.currentStep === "undefined") ? "未返回" : result.currentStep;
     if (!point || point <= 0) {
       // 今日已在别处（App/小程序手动）领取，或光环小程序尚未同步微信运动会得到 0：
       // 不标记为已领取（后续同步出步数仍可自动兑换），但同一天只提醒一次，避免每个检查点重复通知
+      var reason = Number(curStep) > 0
+        ? "服务器已有今日步数 " + curStep + "，可领取为 0：说明今日已领取过（可能刚在 App/小程序手动领了）"
+        : "服务器返回今日步数 0（未看到同步的步数）：若页面已显示「待领取」，说明登录态还没更新或请求未带上完整身份，请重新进入一次光环小程序 → 能量站";
       notifyDaily(
         K_EMPTY_NOTIFIED,
         "Re-Ring 能量站",
-        "今日暂无可兑换步数",
-        "可领取 Re 值: 0（可能今日已手动领取过，或光环小程序尚未同步微信运动步数）\n" +
-        "今日不再重复提醒；若之后同步出步数，下一次检查仍会自动兑换",
+        force ? "今日暂无可兑换步数（手动测试）" : "今日暂无可兑换步数",
+        "可领取 Re 值: " + point + " | 今日步数: " + curStep + " | 今日上限: " + (typeof result.maxValue === "undefined" ? "-" : result.maxValue) + "\n" +
+        reason + "\n" +
+        "登录态: 会员号 " + maskTail($persistentStore.read(K_MEMBER)) +
+        " | Cookie " + cookieFieldCount($persistentStore.read(K_COOKIE)) + " 项" +
+        " | 保存于 " + ($persistentStore.read(K_UPDATED) || "未知") +
+        (force ? "" : "\n今日不再重复提醒；若之后同步出步数，下一次检查仍会自动兑换"),
         force
       );
       $done();
@@ -291,6 +318,18 @@ function doExchange() {
       var b2 = parseBody(d2);
       if (isAuthInvalid(s2, b2)) {
         notifyAuthInvalid("领取被拒绝: " + (b2.message || "HTTP " + s2), force ? "手动测试" : "定时自动");
+        $done();
+        return;
+      }
+      var postCode = (typeof b2.code === "undefined") ? 0 : Number(b2.code);
+      if (s2 !== 200 || (postCode !== 0 && postCode !== 200)) {
+        notifyDaily(
+          K_ERROR_NOTIFIED,
+          "Re-Ring 兑换失败",
+          "领取接口未成功",
+          "HTTP " + s2 + " | code=" + (typeof b2.code === "undefined" ? "-" : b2.code) + " | " + String(b2.message || b2.msg || JSON.stringify(b2).slice(0, 120)),
+          force
+        );
         $done();
         return;
       }
