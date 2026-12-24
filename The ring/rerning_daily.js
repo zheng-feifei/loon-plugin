@@ -34,6 +34,7 @@ var K_NO_LOGIN_NOTIFIED = "RERING_NO_LOGIN_NOTIFIED";
 var K_EMPTY_NOTIFIED = "RERING_EMPTY_NOTIFIED";
 var K_WAIT_NOTIFIED = "RERING_WAIT_NOTIFIED";
 var K_ERROR_NOTIFIED = "RERING_ERROR_NOTIFIED";
+var K_CLAIMED_NOTIFIED = "RERING_CLAIMED_NOTIFIED";
 
 // 兼容三种传参：插件对象参数、旧版字符串参数、无参数
 function readArg(key, def) {
@@ -382,16 +383,18 @@ if (!cookie && !member) {
   var today = todayCN();
   var lastDate = $persistentStore.read(K_LAST_DATE) || "";
   if (!force && lastDate === today) {
-    // 今天已成功领取过，定时检查点直接静默跳过（不再重复通知）
-    // 手动运行「立即检查并按自动规则兑换」时给出明确反馈，避免看起来“没反应”
-    if (verbose) {
-      notify(
-        "Re-Ring 能量站",
-        "今日已兑换过，无需重复",
-        "北京时间 " + today + " 已成功领取过 Re 值，按自动规则跳过重复提交\n" +
-        "如需忽略该限制立即重试，请使用「Re-Ring-手动兑换测试」"
-      );
-    }
+    // 今天已成功领取过：定时检查点静默跳过，但每天第一次仍给出一次提醒，
+    // 这样手动运行「步数兑换Re值（定时）」时也能看到明确结果，不会像“没反应”。
+    // 「立即检查并兑换」(verbose) 每次运行都会提醒。
+    notifyDaily(
+      K_CLAIMED_NOTIFIED,
+      "Re-Ring 能量站",
+      verbose ? "今日已兑换过（手动检查）" : "今日已兑换过，无需重复",
+      "北京时间 " + today + " 已成功领取过 Re 值，按规则跳过重复提交\n" +
+      "如需忽略该限制立即重试，请使用「Re-Ring-手动兑换测试」" +
+      (loud ? "" : "\n今天的内置检查点不再重复此提醒"),
+      loud
+    );
     $done();
   } else if (requireStepSuccess && !force) {
     checkMimotionSuccess(function (chk) {
