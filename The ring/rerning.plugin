@@ -24,9 +24,9 @@ DOMAIN,mio.cqringpark.com,DIRECT
 request if ${enabled} == true && ${url} ~= /^https:\/\/mio\.cqringpark\.com\/api\//i then script("https://raw.githubusercontent.com/zheng-feifei/loon-plugin/main/The%20ring/rerning_capture.js?v=4", "mode=request") with enable=${enabled}, tag="Re-Ring-保存CK", timeout=10
 response if ${enabled} == true && ${url} ~= /^https:\/\/mio\.cqringpark\.com\/api\//i then script("https://raw.githubusercontent.com/zheng-feifei/loon-plugin/main/The%20ring/rerning_capture.js?v=4", "mode=response") with enable=${enabled}, tag="Re-Ring-保存SetCookie与失效检测", timeout=10
 cron "30 8 * * *" then script("https://raw.githubusercontent.com/zheng-feifei/loon-plugin/main/The%20ring/rerning_check.js?v=1") with enable=${enabled}, tag="Re-Ring-每日登录态检查", timeout=30
-cron ${cronExpression} then script("https://raw.githubusercontent.com/zheng-feifei/loon-plugin/main/The%20ring/rerning_daily.js?v=5", {${githubRepo}, ${requireStepSuccess}, ${githubToken}}) with enable=${enabled}, tag="Re-Ring-步数兑换Re值（定时）", timeout=120
-generic then script("https://raw.githubusercontent.com/zheng-feifei/loon-plugin/main/The%20ring/rerning_daily.js?v=5", {${githubRepo}, ${requireStepSuccess}, ${githubToken}, ${verbose}}) with enable=${enabled}, tag="Re-Ring-立即检查并兑换", timeout=120, img_url="arrow.triangle.2.circlepath"
-generic then script("https://raw.githubusercontent.com/zheng-feifei/loon-plugin/main/The%20ring/rerning_daily.js?v=5", {${githubRepo}, ${requireStepSuccess}, ${githubToken}, ${manualForce}}) with enable=${enabled}, tag="Re-Ring-手动兑换测试", timeout=120, img_url="checkmark.seal.system"
+cron ${cronExpression} then script("https://raw.githubusercontent.com/zheng-feifei/loon-plugin/main/The%20ring/rerning_daily.js?v=6", {${githubRepo}, ${requireStepSuccess}, ${githubToken}}) with enable=${enabled}, tag="Re-Ring-步数兑换Re值（定时）", timeout=120
+generic then script("https://raw.githubusercontent.com/zheng-feifei/loon-plugin/main/The%20ring/rerning_daily.js?v=6", {${githubRepo}, ${requireStepSuccess}, ${githubToken}, ${verbose}}) with enable=${enabled}, tag="Re-Ring-立即检查并兑换", timeout=120, img_url="arrow.triangle.2.circlepath"
+generic then script("https://raw.githubusercontent.com/zheng-feifei/loon-plugin/main/The%20ring/rerning_daily.js?v=6", {${githubRepo}, ${requireStepSuccess}, ${githubToken}, ${manualForce}}) with enable=${enabled}, tag="Re-Ring-手动兑换测试", timeout=120, img_url="checkmark.seal.system"
 
 [Mitm]
 hostname = mio.cqringpark.com
