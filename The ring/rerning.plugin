@@ -2,6 +2,7 @@
 #!desc = 打开重庆光环小程序进入 Re-Ring 能量站自动保存登录态；每天 18:00 起等待 mimotion 刷步数 Action 成功后自动兑换 Re 值；Cookie 失效/即将过期时主动通知。凭据仅保存在本机 Loon。
 #!author = zheng-feifei
 #!homepage = https://github.com/zheng-feifei/loon-plugin
+#!icon = https://raw.githubusercontent.com/zheng-feifei/loon-plugin/main/The%20ring/icon.png
 #!source = 1a70509e630368bda96351b75cfc867e24eb5f1c8f18686f5dad3f6054b66a7b
 #!loon_version = 3.5.1(983)
 #!date = 2026-12-24
