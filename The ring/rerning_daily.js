@@ -59,9 +59,22 @@ if (typeof force === "string") {
 }
 if (String($argument || "").indexOf("force=1") !== -1) force = true;
 
+// verbose：手动运行「立即检查并兑换」时使用。行为与定时完全一致（不跳过前置检查），
+// 但每次运行都返回明确结果，不受「同类通知每天只发一次」限制。
+var verbose = readArg("verbose", false);
+if (typeof verbose === "string") {
+  verbose = verbose === "true" || verbose === "1";
+}
+if (String($argument || "").indexOf("verbose=1") !== -1) verbose = true;
+var loud = force || verbose;
+
 function nowCNText() {
   var d = new Date(Date.now() + 8 * 3600 * 1000);
   return d.toISOString().replace("T", " ").slice(0, 19);
+}
+
+function triggerName() {
+  return force ? "手动测试" : (verbose ? "手动检查" : "定时自动");
 }
 
 function todayCN() {
@@ -250,32 +263,32 @@ function doExchange() {
   var headers = buildStepHeaders();
   $httpClient.get({ url: BASE + "/api/cc-ring/step", headers: headers, timeout: 15000, "auto-cookie": false }, function (err, resp, data) {
     if (err) {
-      notifyDaily(K_ERROR_NOTIFIED, "Re-Ring 兑换失败", "查询可领取步数出错", String(err), force);
+      notifyDaily(K_ERROR_NOTIFIED, "Re-Ring 兑换失败", "查询可领取步数出错", String(err), loud);
       $done();
       return;
     }
     var status = resp ? resp.status : 0;
     if (isAuthInvalid(status, null)) {
-      notifyAuthInvalid("查询接口 HTTP " + status, force ? "手动测试" : "定时自动");
+      notifyAuthInvalid("查询接口 HTTP " + status, triggerName());
       $done();
       return;
     }
     if (!resp || status !== 200) {
-      notifyDaily(K_ERROR_NOTIFIED, "Re-Ring 兑换失败", "查询接口返回异常", "HTTP " + (resp ? resp.status : "null"), force);
+      notifyDaily(K_ERROR_NOTIFIED, "Re-Ring 兑换失败", "查询接口返回异常", "HTTP " + (resp ? resp.status : "null"), loud);
       $done();
       return;
     }
 
     var body = parseBody(data);
     if (isAuthInvalid(status, body)) {
-      notifyAuthInvalid("接口返回: " + (body.message || JSON.stringify(body).slice(0, 160)), force ? "手动测试" : "定时自动");
+      notifyAuthInvalid("接口返回: " + (body.message || JSON.stringify(body).slice(0, 160)), triggerName());
       $done();
       return;
     }
 
     var result = body.result || {};
     if (typeof result.pointToCollect === "undefined" || result.pointToCollect === null) {
-      notifyAuthInvalid("接口未返回可领取步数: " + JSON.stringify(body).slice(0, 160), force ? "手动测试" : "定时自动");
+      notifyAuthInvalid("接口未返回可领取步数: " + JSON.stringify(body).slice(0, 160), triggerName());
       $done();
       return;
     }
@@ -295,14 +308,14 @@ function doExchange() {
       notifyDaily(
         K_EMPTY_NOTIFIED,
         "Re-Ring 能量站",
-        force ? "今日暂无可兑换步数（手动测试）" : "今日暂无可兑换步数",
+        force ? "今日暂无可兑换步数（手动测试）" : (verbose ? "今日暂无可兑换步数（手动检查）" : "今日暂无可兑换步数"),
         "可领取 Re 值: " + point + " | 今日步数: " + curStep + " | 今日上限: " + (typeof result.maxValue === "undefined" ? "-" : result.maxValue) + "\n" +
         reason + "\n" +
         "登录态: 会员号 " + maskTail($persistentStore.read(K_MEMBER)) +
         " | Cookie " + cookieFieldCount($persistentStore.read(K_COOKIE)) + " 项" +
         " | 保存于 " + ($persistentStore.read(K_UPDATED) || "未知") +
-        (force ? "" : "\n今日不再重复提醒；若之后同步出步数，下一次检查仍会自动兑换"),
-        force
+        (loud ? "" : "\n今日不再重复提醒；若之后同步出步数，下一次检查仍会自动兑换"),
+        loud
       );
       $done();
       return;
@@ -310,14 +323,14 @@ function doExchange() {
 
     $httpClient.post({ url: BASE + "/api/cc-ring/step", headers: headers, timeout: 15000, "auto-cookie": false }, function (e2, r2, d2) {
       if (e2) {
-        notifyDaily(K_ERROR_NOTIFIED, "Re-Ring 兑换失败", "提交领取请求出错", String(e2), force);
+        notifyDaily(K_ERROR_NOTIFIED, "Re-Ring 兑换失败", "提交领取请求出错", String(e2), loud);
         $done();
         return;
       }
       var s2 = r2 ? r2.status : 0;
       var b2 = parseBody(d2);
       if (isAuthInvalid(s2, b2)) {
-        notifyAuthInvalid("领取被拒绝: " + (b2.message || "HTTP " + s2), force ? "手动测试" : "定时自动");
+        notifyAuthInvalid("领取被拒绝: " + (b2.message || "HTTP " + s2), triggerName());
         $done();
         return;
       }
@@ -328,7 +341,7 @@ function doExchange() {
           "Re-Ring 兑换失败",
           "领取接口未成功",
           "HTTP " + s2 + " | code=" + (typeof b2.code === "undefined" ? "-" : b2.code) + " | " + String(b2.message || b2.msg || JSON.stringify(b2).slice(0, 120)),
-          force
+          loud
         );
         $done();
         return;
@@ -336,11 +349,11 @@ function doExchange() {
       $persistentStore.write(todayCN(), K_LAST_DATE);
       notify(
         "Re-Ring 兑换成功",
-        "已用步数兑换 " + point + " Re 值" + (force ? "（手动测试）" : ""),
+        "已用步数兑换 " + point + " Re 值" + (force ? "（手动测试）" : (verbose ? "（手动检查）" : "")),
         "会员号: " + ($persistentStore.read(K_MEMBER) || "未知") +
         " | 日期: " + todayCN() +
         " | 刷步数成功: " + ($persistentStore.read(K_LAST_STEP) || "未校验") +
-        " | 触发: " + (force ? "手动测试" : "定时自动") +
+        " | 触发: " + triggerName() +
         " | CK保存于: " + ($persistentStore.read(K_UPDATED) || "未知")
       );
       $done();
@@ -353,8 +366,8 @@ var member = $persistentStore.read(K_MEMBER) || "";
 
 if (!cookie && !member) {
   // 没捕获到登录态时每天只提醒一次，避免每个检查点重复刷屏
-  if (($persistentStore.read(K_NO_LOGIN_NOTIFIED) || "") !== todayCN()) {
-    $persistentStore.write(todayCN(), K_NO_LOGIN_NOTIFIED);
+  if (verbose || ($persistentStore.read(K_NO_LOGIN_NOTIFIED) || "") !== todayCN()) {
+    if (!verbose) $persistentStore.write(todayCN(), K_NO_LOGIN_NOTIFIED);
     notify(
       "Re-Ring 能量站",
       "尚未捕获登录态",
@@ -370,6 +383,15 @@ if (!cookie && !member) {
   var lastDate = $persistentStore.read(K_LAST_DATE) || "";
   if (!force && lastDate === today) {
     // 今天已成功领取过，定时检查点直接静默跳过（不再重复通知）
+    // 手动运行「立即检查并按自动规则兑换」时给出明确反馈，避免看起来“没反应”
+    if (verbose) {
+      notify(
+        "Re-Ring 能量站",
+        "今日已兑换过，无需重复",
+        "北京时间 " + today + " 已成功领取过 Re 值，按自动规则跳过重复提交\n" +
+        "如需忽略该限制立即重试，请使用「Re-Ring-手动兑换测试」"
+      );
+    }
     $done();
   } else if (requireStepSuccess && !force) {
     checkMimotionSuccess(function (chk) {
@@ -379,8 +401,8 @@ if (!cookie && !member) {
           K_ERROR_NOTIFIED,
           "Re-Ring 兑换暂停",
           "无法确认 mimotion 刷步数结果",
-          String(chk.error || "网络异常") + "（今日仅提醒一次，稍后的检查点会继续重试）",
-          false
+          String(chk.error || "网络异常") + (verbose ? "" : "（今日仅提醒一次，稍后的检查点会继续重试）"),
+          verbose
         );
         $done();
         return;
@@ -391,8 +413,8 @@ if (!cookie && !member) {
           K_WAIT_NOTIFIED,
           "Re-Ring 等待刷步数",
           "mimotion 今日尚未成功执行",
-          "仓库 " + repo + " 今日暂无「刷步数」成功记录，等待下一个检查点自动兑换（今日仅提醒一次）",
-          false
+          "仓库 " + repo + " 今日暂无「刷步数」成功记录" + (verbose ? "；自动模式下将在下一个检查点重试" : "，等待下一个检查点自动兑换（今日仅提醒一次）"),
+          verbose
         );
         $done();
         return;
